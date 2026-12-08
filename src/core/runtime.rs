@@ -2934,35 +2934,65 @@ pub fn execute_instruction(
                                 _ => None,
                             };
 
-                            let mut object_value = match object_cell.value() {
-                                PengCell::Reference(ptr) => match env.get_heap(*ptr) {
-                                    Some(value) => value.clone(),
-                                    None => {
-                                        return Err(PengError::HeapValueNotFound(*ptr));
+                            let object_value = match object_cell.value() {
+                                PengCell::Reference(start_ptr) => {
+                                    let mut ptr = *start_ptr;
+
+                                    loop {
+                                        match env.get_heap(ptr) {
+                                            Some(PengValue::Cell(PengCell::Reference(next))) => {
+                                                ptr = *next;
+                                            }
+                                            Some(_) => break,
+                                            None => {
+                                                return Err(PengError::HeapValueNotFound(ptr));
+                                            }
+                                        }
                                     }
-                                },
+
+                                    if let (
+                                        Some(index),
+                                        Some(PengValue::Box(PengBox::Vector(vector))),
+                                    ) = (vector_index, env.get_heap(ptr))
+                                    {
+                                        let value = match vector.values.get(index) {
+                                            Some(value) => value.clone(),
+                                            None => {
+                                                return Err(PengError::IndexOutOfBounds {
+                                                    index,
+                                                    len: vector.values.len(),
+                                                });
+                                            }
+                                        };
+
+                                        // Fast path: same tail as the general case below.
+                                        if let Err(e) = env.pop_thread_stack_n_times(thread, 2) {
+                                            return Err(
+                                                e.push(PengError::InvalidInstruction(instruction))
+                                            );
+                                        }
+
+                                        let value = inherit_binding_from_base(&object_cell, value);
+
+                                        if let Err(e) = env.push_thread_binded_stated_cell(thread, value) {
+                                            return Err(
+                                                e.push(PengError::InvalidInstruction(instruction))
+                                            );
+                                        }
+
+                                        return Ok(None);
+                                    }
+
+                                    match env.get_heap(ptr) {
+                                        Some(value) => value.clone(),
+                                        None => {
+                                            return Err(PengError::HeapValueNotFound(ptr));
+                                        }
+                                    }
+                                }
 
                                 value => PengValue::Cell(value.clone()),
                             };
-
-                            loop {
-                                let next_ptr = match &object_value {
-                                    PengValue::Cell(PengCell::Reference(ptr)) => Some(*ptr),
-                                    _ => None,
-                                };
-
-                                let next_ptr = match next_ptr {
-                                    Some(ptr) => ptr,
-                                    None => break,
-                                };
-
-                                object_value = match env.get_heap(next_ptr) {
-                                    Some(value) => value.clone(),
-                                    None => {
-                                        return Err(PengError::HeapValueNotFound(next_ptr));
-                                    }
-                                };
-                            }
 
                             let value = match object_value {
                                 PengValue::Box(PengBox::Vector(vector)) => {
@@ -3754,9 +3784,20 @@ fn custom_access_as_cell(
         None => return None,
     };
 
+    if let Some(cached) = env.custom_access_cache().get(&name).copied() {
+        if let Some(PengValue::Box(PengBox::Function(PengFunction::Native(f)))) =
+            env.get_heap(cached)
+        {
+            if std::rc::Rc::ptr_eq(&f.call, &ntv.call) {
+                return Some(PengBinded::Immutable(PengCell::Reference(cached)));
+            }
+        }
+    }
+
     let ptr = env.create_heap_value(PengValue::Box(PengBox::Function(PengFunction::Native(ntv))));
 
     env.pinned_mut().insert(ptr);
+    env.custom_access_cache_mut().insert(name, ptr);
 
     Some(PengBinded::Immutable(PengCell::Reference(ptr)))
 }

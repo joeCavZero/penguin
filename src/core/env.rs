@@ -29,6 +29,8 @@ pub struct PengEnv {
     active_threads: HashSet<PengHeapPtr>,
     pinned: HashSet<PengHeapPtr>,
     garbage_collector_interval: std::time::Duration,
+    next_heap_ptr: usize,
+    custom_access_cache: HashMap<PengNamePoolPtr, PengHeapPtr>,
 }
 
 impl PengEnv {
@@ -39,6 +41,8 @@ impl PengEnv {
             pinned: HashSet::new(),
             garbage_collector_interval: std::time::Duration::from_secs(120),
             active_threads: HashSet::new(),
+            next_heap_ptr: 0,
+            custom_access_cache: HashMap::new(),
         }
     }
 
@@ -60,6 +64,14 @@ impl PengEnv {
 
     pub fn pinned_mut(&mut self) -> &mut HashSet<PengHeapPtr> {
         &mut self.pinned
+    }
+
+    pub fn custom_access_cache(&self) -> &HashMap<PengNamePoolPtr, PengHeapPtr> {
+        &self.custom_access_cache
+    }
+
+    pub fn custom_access_cache_mut(&mut self) -> &mut HashMap<PengNamePoolPtr, PengHeapPtr> {
+        &mut self.custom_access_cache
     }
 
     pub fn active_threads(&self) -> &HashSet<PengHeapPtr> {
@@ -528,12 +540,14 @@ impl PengEnv {
             .unwrap_or(PengNamePoolPtr(0))
     }
 
-    fn next_heap_ptr(&self) -> PengHeapPtr {
-        self.heap
-            .keys()
-            .max()
-            .map(|v| *v + PengHeapPtr(1).into())
-            .unwrap_or(PengHeapPtr(0))
+    fn next_heap_ptr(&mut self) -> PengHeapPtr {
+        while self.heap.contains_key(&PengHeapPtr(self.next_heap_ptr)) {
+            self.next_heap_ptr += 1;
+        }
+
+        let ptr = PengHeapPtr(self.next_heap_ptr);
+        self.next_heap_ptr += 1;
+        ptr
     }
 
     pub fn ensure_pooled_name_ptr(&mut self, name: String) -> PengNamePoolPtr {
